@@ -2,7 +2,7 @@ name: Build Windows EXE
 
 on:
   push:
-    branches: [main]
+    branches: [main, claude/photo-resize-tool-1ufvue]
     paths:
       - "app.py"
       - "resize_core.py"
