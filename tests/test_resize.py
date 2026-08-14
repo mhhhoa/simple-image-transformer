@@ -5,10 +5,13 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import resize_core  # noqa: E402
 from resize_core import (  # noqa: E402
     TARGET_SIZE,
     ResizeMode,
     find_images,
+    lamoda_base_dir,
+    output_dir_for_selection,
     output_path_for,
     resize_image,
 )
@@ -63,14 +66,29 @@ def test_find_images_filters_by_extension(tmp_path):
     assert names == {"a.jpg", "b.png"}
 
 
-def test_output_path_for_default_uses_resized_subfolder(tmp_path):
-    source = tmp_path / "photo.jpg"
-    result = output_path_for(source)
-    assert result == tmp_path / "resized" / "photo.jpg"
-
-
-def test_output_path_for_explicit_output_dir(tmp_path):
+def test_output_path_for_adds_resized_suffix(tmp_path):
     source = tmp_path / "photo.jpg"
     out_dir = tmp_path / "custom"
     result = output_path_for(source, output_dir=out_dir)
-    assert result == out_dir / "photo.jpg"
+    assert result == out_dir / "photo_resized.jpg"
+
+
+def test_output_dir_for_folder_selection_uses_folder_name(tmp_path, monkeypatch):
+    monkeypatch.setattr(resize_core, "downloads_dir", lambda: tmp_path / "Downloads")
+    folder = tmp_path / "Товары 15 августа"
+    folder.mkdir()
+    result = output_dir_for_selection(folder)
+    assert result == tmp_path / "Downloads" / "Адаптация для Ламоды" / "Товары 15 августа"
+
+
+def test_output_dir_for_single_file_selection_has_no_extra_subfolder(tmp_path, monkeypatch):
+    monkeypatch.setattr(resize_core, "downloads_dir", lambda: tmp_path / "Downloads")
+    file = tmp_path / "photo.jpg"
+    file.touch()
+    result = output_dir_for_selection(file)
+    assert result == tmp_path / "Downloads" / "Адаптация для Ламоды"
+
+
+def test_lamoda_base_dir_is_under_downloads(tmp_path, monkeypatch):
+    monkeypatch.setattr(resize_core, "downloads_dir", lambda: tmp_path / "Downloads")
+    assert lamoda_base_dir() == tmp_path / "Downloads" / "Адаптация для Ламоды"

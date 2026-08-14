@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -11,6 +12,7 @@ from PIL import Image, ImageOps
 TARGET_SIZE = (2000, 2666)  # width, height
 SUPPORTED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tiff"}
 JPEG_QUALITY = 95
+LAMODA_FOLDER_NAME = "Адаптация для Ламоды"
 
 
 class ResizeMode(str, Enum):
@@ -85,12 +87,56 @@ def resize_image(
     return ResizeResult(source=source, output=output)
 
 
-def output_path_for(source: Path, output_dir: Path | None = None) -> Path:
-    """Where to save the resized copy of `source`.
+def _win_downloads_dir() -> Path:
+    import ctypes
 
-    If output_dir is given, save there with the original filename.
-    Otherwise save next to the source inside a `resized/` subfolder.
+    class GUID(ctypes.Structure):
+        _fields_ = [
+            ("Data1", ctypes.c_ulong),
+            ("Data2", ctypes.c_ushort),
+            ("Data3", ctypes.c_ushort),
+            ("Data4", ctypes.c_ubyte * 8),
+        ]
+
+    folderid_downloads = GUID(
+        0x374DE290,
+        0x123F,
+        0x4565,
+        (ctypes.c_ubyte * 8)(0x91, 0x64, 0x39, 0xC4, 0x92, 0x5E, 0x46, 0x7B),
+    )
+    path_ptr = ctypes.c_wchar_p()
+    ctypes.windll.shell32.SHGetKnownFolderPath(  # type: ignore[attr-defined]
+        ctypes.byref(folderid_downloads), 0, 0, ctypes.byref(path_ptr)
+    )
+    return Path(path_ptr.value)
+
+
+def downloads_dir() -> Path:
+    """The user's Downloads folder, resolved correctly even if relocated."""
+    if sys.platform == "win32":
+        try:
+            return _win_downloads_dir()
+        except OSError:
+            pass
+    return Path.home() / "Downloads"
+
+
+def lamoda_base_dir() -> Path:
+    return downloads_dir() / LAMODA_FOLDER_NAME
+
+
+def output_dir_for_selection(selection: Path) -> Path:
+    """Where resized copies of files under `selection` should be saved.
+
+    A selected folder gets its own subfolder (named after it) inside the
+    Lamoda base dir, so results from different batches don't mix. A single
+    selected file is saved directly in the Lamoda base dir.
     """
-    if output_dir is not None:
-        return output_dir / source.name
-    return source.parent / "resized" / source.name
+    base = lamoda_base_dir()
+    if selection.is_dir():
+        return base / selection.name
+    return base
+
+
+def output_path_for(source: Path, output_dir: Path) -> Path:
+    return output_dir / f"{source.stem}_resized{source.suffix}"

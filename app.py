@@ -12,7 +12,15 @@ from pathlib import Path
 import customtkinter as ctk
 from tkinterdnd2 import DND_FILES, TkinterDnD
 
-from resize_core import ResizeError, ResizeMode, find_images, output_path_for, resize_image
+from resize_core import (
+    ResizeError,
+    ResizeMode,
+    find_images,
+    lamoda_base_dir,
+    output_dir_for_selection,
+    output_path_for,
+    resize_image,
+)
 
 APP_TITLE = "Фото под маркетплейс"
 TARGET_LABEL = "2000 × 2666"
@@ -35,7 +43,6 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.selected_paths: list[Path] = []
         self.mode_var = ctk.StringVar(value=STRETCH_LABEL)
         self.result_queue: queue.Queue = queue.Queue()
-        self.last_output_dir: Path | None = None
 
         self._build_ui()
         self.after(100, self._poll_queue)
@@ -177,12 +184,13 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             return
         mode = ResizeMode.STRETCH if self.mode_var.get() == STRETCH_LABEL else ResizeMode.CROP
 
-        jobs: list[Path] = []
+        jobs: list[tuple[Path, Path]] = []
         for path in self.selected_paths:
+            output_dir = output_dir_for_selection(path)
             if path.is_dir():
-                jobs.extend(find_images(path))
+                jobs.extend((img, output_dir) for img in find_images(path))
             else:
-                jobs.append(path)
+                jobs.append((path, output_dir))
 
         if not jobs:
             self.status_label.configure(text="В выбранной папке нет подходящих фото")
@@ -194,15 +202,13 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
 
         threading.Thread(target=self._process_jobs, args=(jobs, mode), daemon=True).start()
 
-    def _process_jobs(self, jobs: list[Path], mode: ResizeMode) -> None:
+    def _process_jobs(self, jobs: list[tuple[Path, Path]], mode: ResizeMode) -> None:
         total = len(jobs)
         done = 0
         errors: list[str] = []
-        output_dir: Path | None = None
 
-        for source in jobs:
-            output = output_path_for(source)
-            output_dir = output.parent
+        for source, output_dir in jobs:
+            output = output_path_for(source, output_dir)
             try:
                 resize_image(source, output, mode=mode)
             except ResizeError as exc:
@@ -210,7 +216,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             done += 1
             self.result_queue.put(("progress", done, total))
 
-        self.result_queue.put(("done", done, total, errors, output_dir))
+        self.result_queue.put(("done", done, total, errors))
 
     def _poll_queue(self) -> None:
         try:
@@ -221,8 +227,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
                     self.progress.set(done / total)
                     self.status_label.configure(text=f"Обработано {done} из {total}")
                 elif item[0] == "done":
-                    _, done, total, errors, output_dir = item
-                    self.last_output_dir = output_dir
+                    _, done, total, errors = item
                     ok = done - len(errors)
                     if errors:
                         self.status_label.configure(
@@ -237,9 +242,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.after(100, self._poll_queue)
 
     def _open_output_folder(self) -> None:
-        if not self.last_output_dir:
-            return
-        path = str(self.last_output_dir)
+        path = str(lamoda_base_dir())
         if sys.platform == "win32":
             os.startfile(path)  # type: ignore[attr-defined]
         elif sys.platform == "darwin":
