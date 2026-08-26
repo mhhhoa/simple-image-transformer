@@ -13,6 +13,7 @@ import customtkinter as ctk
 from tkinterdnd2 import DND_FILES, TkinterDnD
 
 from resize_core import (
+    MAX_FILE_BYTES,
     ResizeError,
     ResizeMode,
     find_images,
@@ -23,9 +24,12 @@ from resize_core import (
 )
 
 APP_TITLE = "Фото под маркетплейс"
+APP_VERSION = "1.1"
+CREDITS = f"Разработка – Мария Пугачева @mhhhoa  ·  сборка v{APP_VERSION}"
 TARGET_LABEL = "2000 × 2666"
 STRETCH_LABEL = "Растянуть"
 CROP_LABEL = "Обрезать"
+MAX_MB_LABEL = f"{MAX_FILE_BYTES // (1024 * 1024)} МБ"
 
 ctk.set_appearance_mode("system")
 ctk.set_default_color_theme("blue")
@@ -37,8 +41,8 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.TkdndVersion = TkinterDnD._require(self)
 
         self.title(APP_TITLE)
-        self.geometry("480x560")
-        self.minsize(440, 520)
+        self.geometry("480x620")
+        self.minsize(440, 580)
 
         self.selected_paths: list[Path] = []
         self.mode_var = ctk.StringVar(value=STRETCH_LABEL)
@@ -60,7 +64,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
 
         ctk.CTkLabel(
             self,
-            text=f"Приводит фото 1800×2400 к {TARGET_LABEL}",
+            text=f"Приводит фото 1800×2400 к {TARGET_LABEL}, сжимает до {MAX_MB_LABEL}",
             font=ctk.CTkFont(size=13),
             text_color=("gray40", "gray70"),
         ).pack(pady=(0, pad))
@@ -138,7 +142,14 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             command=self._open_output_folder,
             state="disabled",
         )
-        self.open_folder_button.pack(fill="x", padx=pad, pady=(0, pad))
+        self.open_folder_button.pack(fill="x", padx=pad, pady=(0, 14))
+
+        ctk.CTkLabel(
+            self,
+            text=CREDITS,
+            font=ctk.CTkFont(size=11),
+            text_color=("gray55", "gray55"),
+        ).pack(side="bottom", pady=(0, 12))
 
     # ------------------------------------------------------------ selection
 
@@ -206,17 +217,20 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         total = len(jobs)
         done = 0
         errors: list[str] = []
+        compressed = 0
 
         for source, output_dir in jobs:
             output = output_path_for(source, output_dir)
             try:
-                resize_image(source, output, mode=mode)
+                result = resize_image(source, output, mode=mode)
+                if result.was_compressed:
+                    compressed += 1
             except ResizeError as exc:
                 errors.append(str(exc))
             done += 1
             self.result_queue.put(("progress", done, total))
 
-        self.result_queue.put(("done", done, total, errors))
+        self.result_queue.put(("done", done, total, errors, compressed))
 
     def _poll_queue(self) -> None:
         try:
@@ -227,14 +241,15 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
                     self.progress.set(done / total)
                     self.status_label.configure(text=f"Обработано {done} из {total}")
                 elif item[0] == "done":
-                    _, done, total, errors = item
+                    _, done, total, errors, compressed = item
                     ok = done - len(errors)
                     if errors:
-                        self.status_label.configure(
-                            text=f"Готово: {ok} из {total}. Ошибок: {len(errors)}"
-                        )
+                        text = f"Готово: {ok} из {total}. Ошибок: {len(errors)}"
                     else:
-                        self.status_label.configure(text=f"Готово: {done} фото обработано")
+                        text = f"Готово: {done} фото обработано"
+                    if compressed:
+                        text += f"\nДожато под {MAX_MB_LABEL}: {compressed}"
+                    self.status_label.configure(text=text)
                     self.process_button.configure(state="normal")
                     self.open_folder_button.configure(state="normal")
         except queue.Empty:

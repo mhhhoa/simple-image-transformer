@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import sys
 from dataclasses import dataclass
 from enum import Enum
@@ -13,6 +14,17 @@ TARGET_SIZE = (2000, 2666)  # width, height
 SUPPORTED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tiff"}
 JPEG_QUALITY = 95
 LAMODA_FOLDER_NAME = "Адаптация для Ламоды"
+
+MAX_FILE_BYTES = 5 * 1024 * 1024  # Lamoda rejects uploads above 5 MB
+# Tried highest-first; the first quality that fits the limit wins. 95 is
+# visually indistinguishable from the original, and a 2000x2666 photo
+# normally lands at 1-2 MB, so the lower steps rarely come into play.
+# 60 is the floor: below that compression artifacts become visible, and a
+# real photo that still exceeds the limit at 60 is better surfaced as an
+# error than silently written out in a state the marketplace will reject.
+QUALITY_LADDER = (95, 92, 88, 84, 80, 75, 70, 65, 60)
+JPEG_EXTENSIONS = {".jpg", ".jpeg"}
+LOSSY_EXTENSIONS = JPEG_EXTENSIONS | {".webp"}
 
 
 class ResizeMode(str, Enum):
@@ -28,6 +40,12 @@ class ResizeError(Exception):
 class ResizeResult:
     source: Path
     output: Path
+    size_bytes: int
+    quality: int | None  # None for formats saved without a quality setting
+
+    @property
+    def was_compressed(self) -> bool:
+        return self.quality is not None and self.quality < JPEG_QUALITY
 
 
 def find_images(folder: Path) -> list[Path]:
@@ -58,17 +76,60 @@ def _fit_by_crop(img: Image.Image, target_size: tuple[int, int]) -> Image.Image:
     return cropped.resize(target_size, Image.LANCZOS)
 
 
+def _encode(img: Image.Image, image_format: str, quality: int | None) -> bytes:
+    buffer = io.BytesIO()
+    save_kwargs: dict = {"optimize": True}
+    if quality is not None:
+        save_kwargs["quality"] = quality
+    img.save(buffer, format=image_format, **save_kwargs)
+    return buffer.getvalue()
+
+
+def _encode_within_limit(
+    img: Image.Image, suffix: str, max_bytes: int
+) -> tuple[bytes, str, int | None]:
+    """Encode `img` so the result fits `max_bytes`.
+
+    Returns (data, suffix, quality). Lossy formats walk the quality ladder
+    highest-first and keep the best one that fits. PNG has no quality dial,
+    so an oversized PNG is re-encoded as JPEG — a 2000x2666 photo saved as
+    PNG is several times over the limit and cannot be brought down otherwise.
+    """
+    suffix = suffix.lower()
+
+    if suffix in LOSSY_EXTENSIONS:
+        image_format = "WEBP" if suffix == ".webp" else "JPEG"
+        smallest = 0
+        for quality in QUALITY_LADDER:
+            data = _encode(img, image_format, quality)
+            if len(data) <= max_bytes:
+                return data, suffix, quality
+            smallest = len(data)
+        raise ValueError(
+            f"не удалось ужать до {max_bytes // (1024 * 1024)} МБ "
+            f"(минимум {smallest / 1024 / 1024:.1f} МБ при качестве "
+            f"{QUALITY_LADDER[-1]})"
+        )
+
+    data = _encode(img, "PNG", None)
+    if len(data) <= max_bytes:
+        return data, suffix, None
+
+    jpeg_source = img.convert("RGB") if img.mode in ("RGBA", "P", "LA") else img
+    return _encode_within_limit(jpeg_source, ".jpg", max_bytes)
+
+
 def resize_image(
     source: Path,
     output: Path,
     mode: ResizeMode = ResizeMode.STRETCH,
     target_size: tuple[int, int] = TARGET_SIZE,
-    quality: int = JPEG_QUALITY,
+    max_bytes: int = MAX_FILE_BYTES,
 ) -> ResizeResult:
     try:
         with Image.open(source) as img:
             img = ImageOps.exif_transpose(img)  # respect camera rotation
-            if img.mode in ("RGBA", "P") and source.suffix.lower() in (".jpg", ".jpeg"):
+            if img.mode in ("RGBA", "P") and output.suffix.lower() in JPEG_EXTENSIONS:
                 img = img.convert("RGB")
 
             if mode == ResizeMode.STRETCH:
@@ -76,15 +137,18 @@ def resize_image(
             else:
                 result_img = _fit_by_crop(img, target_size)
 
+            data, suffix, quality = _encode_within_limit(
+                result_img, output.suffix, max_bytes
+            )
+            output = output.with_suffix(suffix)
             output.parent.mkdir(parents=True, exist_ok=True)
-            save_kwargs = {}
-            if output.suffix.lower() in (".jpg", ".jpeg"):
-                save_kwargs = {"quality": quality, "optimize": True}
-            result_img.save(output, **save_kwargs)
+            output.write_bytes(data)
     except Exception as exc:  # noqa: BLE001 - surface any failure to the caller
         raise ResizeError(f"{source.name}: {exc}") from exc
 
-    return ResizeResult(source=source, output=output)
+    return ResizeResult(
+        source=source, output=output, size_bytes=len(data), quality=quality
+    )
 
 
 def _win_downloads_dir() -> Path:
